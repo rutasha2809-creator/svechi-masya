@@ -2374,11 +2374,67 @@ function taxMonthHtml(ym){
 
 /* ---- экран «Заказы» ---- */
 let phiInbox=[], phiRequest=0;
-function phiDetails(p){
- return '<div class="card sm"><b>'+esc(p.number)+' · '+esc(p.date.split('-').reverse().join('.'))+'</b>'+
- p.items.map(i=>'<div style="margin-top:8px">'+esc(i.name)+' × '+Number(i.quantity)+
- '<div class="mut">'+[i.aroma,i.color,i.size].filter(Boolean).map(x=>esc(x)).join(' · ')+'</div></div>').join('')+
- '<div style="margin-top:8px">Упаковка — '+esc(p.packaging||'обычная или не указана')+'</div></div>';
+function phiLineKey(p,index){
+ const key=i=>JSON.stringify([i.name,i.aroma||'',i.color||'',i.size||'']);
+ const id=key(p.items[index]);
+ return id+':'+p.items.slice(0,index).filter(i=>key(i)===id).length;
+}
+function phiLinked(o,index){
+ const key=phiLineKey(o.phi,index);
+ return o.items.find(it=>it.phiKey===key);
+}
+function phiChoose(index,rid){
+ const o=ORD(ordId);
+ if(!o?.phi||MODE!=='cloud'||!AU?.uid||AU.uid!==o.phi.owner||CL.conflict||orderShipped(o))return;
+ const src=o.phi.items[index],r=REC(rid);
+ if(!src||!r)return toast('Выберите технологическую карту');
+ const old=phiLinked(o,index);
+ if(old?.rid===rid)return;
+ if(old&&!confirm('Заменить карту и цену изделия? Количество останется прежним.'))return;
+ if(!old&&o.items.some(x=>x.rid===rid&&!x.phiKey)&&!confirm('Такая карта уже добавлена вручную. Добавить отдельную строку для позиции с сайта?'))return;
+ const cost=calc(r).cost;
+ const line={rid,n:r.n,q:old?old.q:Number(src.quantity),price:o.own?cost:priceOf(r,cost),
+  phiKey:phiLineKey(o.phi,index),phiLabel:[src.name,src.aroma,src.color,src.size].filter(Boolean).join(' · ')};
+ if(old)o.items[o.items.indexOf(old)]=line;
+ else o.items.push(line);
+ save();paint();
+}
+function phiPicker(o,index){
+ const it=phiLinked(o,index),q=Number(o.phi.items[index].quantity);
+ if(orderShipped(o))return '';
+ const list=S.recipes.slice().sort((a,b)=>a.n.localeCompare(b.n,'ru'));
+ const options=list.map(r=>'<option value="'+esc(r.id)+'" '+(it?.rid===r.id?'selected':'')+'>'+esc(r.n)+'</option>').join('');
+ return '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:8px">'+
+  '<label class="f" style="flex:1 1 200px;min-width:0;margin:0"><span>Технологическая карта</span>'+
+  '<select style="width:100%" id="phi-rec-'+index+'"><option value="">Выберите карту</option>'+options+'</select></label>'+
+  '<button class="btn sm2 '+(it?'g':'')+'" onclick="phiChoose('+index+',document.getElementById(\'phi-rec-'+index+'\').value)">'+
+  (it?'Заменить карту':'Добавить × '+q)+'</button></div>'+
+  (it?'<div class="xs" style="margin-top:6px;color:var(--'+(q===Number(it.q)&&REC(it.rid)?'ok':'warn')+')">'+
+  (REC(it.rid)?'В изготовлении: '+esc(it.n)+' × '+esc(it.q)+(q!==Number(it.q)?' · Проверьте количество ниже':''):'Карта удалена. Выберите другую.')+'</div>':'');
+}
+function phiDetails(p,o){
+ return '<div class="card sm"><b>'+(o?'Заказ с сайта · ':'')+esc(p.number)+' · '+esc(p.date.split('-').reverse().join('.'))+'</b>'+
+ p.items.map((i,index)=>'<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">'+esc(i.name)+' × '+Number(i.quantity)+
+ '<div class="mut">'+[i.aroma,i.color,i.size].filter(Boolean).map(x=>esc(x)).join(' · ')+'</div>'+(o?phiPicker(o,index):'')+'</div>').join('')+
+ '<div style="margin-top:12px">Упаковка — '+esc(p.packaging||'обычная или не указана')+'</div></div>';
+}
+function makerMaterials(o){
+ if(orderShipped(o))return '';
+ const {need}=shipUsage(orderLines(o));
+ const lines=Object.keys(need).filter(id=>need[id]&&MAT(id)).map(id=>{
+  const m=MAT(id);
+  return '<div class="row" style="margin-top:6px"><span>'+esc(m.n)+'</span><span class="sp"></span><b>'+qfmt(need[id])+' '+esc(baseOf(m))+'</b></div>';
+ });
+ return lines.length?'<details class="card sm"><summary style="cursor:pointer">Проверить материалы и упаковку · '+lines.length+'</summary>'+lines.join('')+'</details>':'';
+}
+function makerWarning(o){
+ if(!o.phi||orderShipped(o))return '';
+ const keys=o.phi.items.map((_,i)=>phiLineKey(o.phi,i));
+ const alerts=[];
+ if(o.items.some(it=>it.phiKey&&!keys.includes(it.phiKey)))alerts.push('Состав на сайте изменился. Проверьте прежние позиции в изготовлении.');
+ if(o.phi.items.some((x,i)=>{const it=phiLinked(o,i);return !it||!REC(it.rid)||+it.q!==+x.quantity}))alerts.push('Сверьте изделия и количество с заказом на сайте.');
+ if(o.phi.packaging&&!o.pack?.length)alerts.push('Проверьте подарочную упаковку.');
+ return alerts.join(' ');
 }
 function phiOpen(index){
  const p=phiInbox[index];
@@ -2475,23 +2531,23 @@ function ordAddItems(){
   if(!ids||!ids.length)return;
   for(const rid of ids){
    const r=REC(rid);if(!r)continue;
-   const есть=o.items.find(x=>x.rid===rid);
+   const есть=o.items.find(x=>x.rid===rid&&!x.phiKey);
    if(есть){есть.q=(+есть.q||0)+1;continue}
    const {cost}=calc(r);
    o.items.push({rid,n:r.n,q:1,price:o.own?cost:priceOf(r,cost)});
   }
   save();paint();toast('Добавлено позиций: '+ids.length)})}
-function ordItemQty(rid,v){
+function ordItemQty(rid,v,index){
  const o=ORD(ordId);if(!o)return;
- const it=o.items.find(x=>x.rid===rid);if(!it)return;
+ const it=index==null?o.items.find(x=>x.rid===rid):o.items[index];if(!it||it.rid!==rid)return;
  it.q=Math.max(0,parseFloat(v)||0);save();paint()}
-function ordItemPrice(rid,v){
+function ordItemPrice(rid,v,index){
  const o=ORD(ordId);if(!o)return;
- const it=o.items.find(x=>x.rid===rid);if(!it)return;
+ const it=index==null?o.items.find(x=>x.rid===rid):o.items[index];if(!it||it.rid!==rid)return;
  it.price=Math.max(0,parseFloat(v)||0);save();paint()}
-function ordItemDel(rid){
+function ordItemDel(rid,index){
  const o=ORD(ordId);if(!o)return;
- o.items=o.items.filter(x=>x.rid!==rid);save();paint()}
+ o.items=o.items.filter((x,i)=>index==null?x.rid!==rid:i!==index);save();paint()}
 /* Одна и та же позиция может стоять и в составе изделия, и в упаковке заказа.
    Тогда со склада она уйдёт дважды. Молча не исправляем — предупреждаем. */
 function packDouble(o){
@@ -2514,6 +2570,7 @@ function ordShip(){
  if(orderShipped(o))return toast('Материалы по этому заказу уже списаны');
  const строки=orderLines(o);
  if(!строки.length)return toast('Сначала добавьте изделия или упаковку');
+ const warning=makerWarning(o);if(warning&&!confirm(warning+' Продолжить списание?'))return;
  const c=shipCheck(строки);
  const двойные=packDouble(o);
  const задвоение=двойные.length?'\n\nВнимание, спишется дважды:\n'+двойные.slice(0,5).join('\n')+
@@ -2591,67 +2648,23 @@ function orderView(){
  if(!o)return head('Заказ')+'<div class="wrap"><div class="empty">Заказ не найден</div></div>';
  const s=orderSum(o), налог=orderTax(o), нетто=orderNet(o), себест=orderCost(o);
  const дата=new Date(o.d-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
- return head(o.n||'Новый заказ','Заказ')+`<div class="wrap" style="padding-top:12px">${o.phi&&MODE==='cloud'&&o.phi.owner===AU?.uid?phiDetails(o.phi):''}
- <div class="kpi" style="margin-bottom:12px">
-  ${o.own?`
-  <div><div class="l">Себестоимость</div><div class="v num">${fmt(себест,0)} ₽</div>
-   <div class="xs mut">во что обошлось</div></div>
-  <div><div class="l">Позиций</div><div class="v num">${(o.items||[]).length+(o.pack||[]).length}</div></div>
-  `:`
-  <div><div class="l">Стоимость заказа</div><div class="v num">${fmt(s,0)} ₽</div>
-   <div class="xs mut">изделия</div></div>
-  <div><div class="l">Налог</div><div class="v num" style="color:var(--warn)">${fmt(налог,0)} ₽</div>
-   <div class="xs mut">${taxPct(o.tax)?taxPct(o.tax)+' %':'не начисляется'}</div></div>
-  <div><div class="l">К получению</div><div class="v num" style="color:var(--ok)">${fmt(нетто,0)} ₽</div></div>
-  <div><div class="l">Себестоимость</div><div class="v num">${fmt(себест,0)} ₽</div></div>
-  `}
- </div>
- ${(() => {const c=shipCheck(orderLines(o));
-  return orderShipped(o)
-  ? `<div class="card tight sm" style="background:var(--soft);margin-bottom:12px">
-     <div class="row"><span class="tag ok">материалы списаны</span><span class="sp"></span>
-      <span class="xs mut">${esc(new Date(o.ship.d).toLocaleString('ru-RU'))}</span></div>
-     <div class="row" style="margin-top:8px"><span class="sp"></span>
-      <a class="xs" style="color:var(--bad)" onclick="ordUnship()">отменить списание</a></div></div>`
-  : `<div class="card" style="margin-bottom:12px">
-     ${!c.ok&&c.мало.length?`<div class="card tight sm warnbox" style="margin-bottom:10px">Не хватает: ${
-       c.мало.slice(0,4).map(x=>esc(x.m.n)+' — надо '+qfmt(x.надо)+' '+esc(baseOf(x.m))+', есть '+qfmt(x.есть)).join('; ')
-       }${c.мало.length>4?' и ещё '+(c.мало.length-4):''}. Списать всё равно можно, но остаток уйдёт в минус.</div>`:''}
-     ${(()=>{const d=packDouble(o);return d.length?`<div class="card tight sm warnbox" style="margin-bottom:10px">Спишется дважды: ${esc(d.slice(0,3).join('; '))}${d.length>3?' и ещё '+(d.length-3):''}. Уберите лишнее в изделии или в упаковке заказа.</div>`:''})()}
-     <button class="btn full" ${c.позиций?'':'disabled'} onclick="ordShip()">Списать материалы со склада${c.позиций?' — позиций: '+c.позиций:''}</button>
-     <p class="xs mut" style="margin:10px 0 0">Спишется всё, что нужно на изделия заказа по их составу, и упаковка. Пока не нажали — склад не тронут.</p></div>`})()}
+ return head(o.n||'Новый заказ','Заказ')+`<div class="wrap" style="padding-top:12px">${o.phi&&MODE==='cloud'&&o.phi.owner===AU?.uid?phiDetails(o.phi,o):''}
  <div class="card">
-  <label class="f"><span>Название или клиент</span>
-   <input value="${esc(o.n||'')}" placeholder="Например: Иванова, подарочный набор" onchange="ordSet('n',this.value.trim())"></label>
-  <div class="grid2">
-   <label class="f"><span>Дата</span>
-    <input type="date" value="${дата}" onchange="ordSet('d',this.value?new Date(this.value+'T12:00:00').getTime():Date.now())"></label>
-   ${o.own?'':`<label class="f"><span>Налог</span>
-    <select onchange="ordSet('tax',this.value)">
-     ${Object.keys(TAXES).map(k=>`<option value="${k}" ${o.tax===k?'selected':''}>${esc(TAXES[k].n)}</option>`).join('')}
-    </select></label>`}
-  </div>
-  <label class="ck" style="margin-top:4px"><input type="checkbox" ${o.own?'checked':''}
-    onchange="ordSet('own',this.checked)"><span>не в заказ — для своих целей</span></label>
-  <p class="xs mut" style="margin:6px 0 0">${o.own
-   ? 'Витрина, образцы, подарки, задел впрок. Материалы спишутся так же, но выручки и налога нет — в итог месяца этот заказ не попадёт.'
-   : 'Налог считается от итоговой стоимости заказа: '+fmt(s,2)+' ₽ × '+taxPct(o.tax)+' % = '+fmt(налог,2)+' ₽.'}</p>
- </div>
- <div class="card">
-  <div class="row" style="margin-bottom:10px"><h3 class="sm">Что в заказе</h3><span class="sp"></span>
+  <div class="row" style="margin-bottom:10px"><h3 class="sm">Изготовление</h3><span class="sp"></span>
    <b class="num sm">${fmt(s,2)} ₽</b></div>
-  ${(o.items||[]).length?o.items.map(it=>{const r=REC(it.rid);
+  ${(o.items||[]).length?o.items.map((it,index)=>{const r=REC(it.rid);
    return `<div class="lrow"><div style="flex:1;min-width:0">
     <div class="n2">${esc(it.n||(r?r.n:'изделие удалено'))}</div>
+    ${it.phiLabel?'<div class="xs mut">'+esc(it.phiLabel)+'</div>':''}
     <div class="s2">${fmt((+it.price||0)*(+it.q||0),2)} ₽</div>
     <div class="row" style="gap:8px;margin-top:6px">
-     <input class="mini" style="width:64px" type="number" step="any" min="0" value="${it.q}" onchange="ordItemQty(${jq(it.rid)},this.value)">
+     <input class="mini" style="width:64px" type="number" step="any" min="0" value="${it.q}" onchange="ordItemQty(${jq(it.rid)},this.value,${index})">
      <span class="xs mut">шт ×</span>
-     <input class="mini" style="width:88px" type="number" step="any" min="0" value="${it.price}" onchange="ordItemPrice(${jq(it.rid)},this.value)">
+     <input class="mini" style="width:88px" type="number" step="any" min="0" value="${it.price}" onchange="ordItemPrice(${jq(it.rid)},this.value,${index})">
      <span class="xs mut">₽</span><span class="sp"></span>
-     <a class="xs" style="color:var(--bad)" onclick="ordItemDel(${jq(it.rid)})">убрать</a></div>
+     <a class="xs" style="color:var(--bad)" onclick="ordItemDel(${jq(it.rid)},${index})">убрать</a></div>
    </div></div>`}).join('')
-   :'<div class="sm mut" style="padding:8px 0">Пока пусто — добавьте изделия.</div>'}
+   :'<div class="sm mut" style="padding:8px 0">Выберите изделия для расчёта себестоимости.</div>'}
   <button class="btn g sm2 full" style="margin-top:10px" onclick="ordAddItems()">+ добавить изделия</button>
   ${(o.items||[]).length?`<p class="xs mut" style="margin:10px 0 0">Цена товара корректируется (подставляется) на момент реализации.
    <a href="#" onclick="ordRefreshPrices();return false">Подставить нынешние</a>.</p>`:''}
@@ -2669,6 +2682,55 @@ function orderView(){
    :'<div class="sm mut" style="padding:8px 0">Коробки, наполнители, открытки, ленты — пока ничего не добавлено.</div>'}
   <button class="btn g sm2 full" style="margin-top:10px" onclick="ordAddPack()">+ добавить упаковку</button>
  </div>
+ ${makerMaterials(o)}
+ <h3 style="margin:18px 0 10px">Финансовый итог</h3>
+ <div class="card">
+  <label class="f"><span>Название или клиент</span>
+   <input value="${esc(o.n||'')}" placeholder="Например: Иванова, подарочный набор" onchange="ordSet('n',this.value.trim())"></label>
+  <div class="grid2">
+   <label class="f"><span>Дата</span>
+    <input type="date" value="${дата}" onchange="ordSet('d',this.value?new Date(this.value+'T12:00:00').getTime():Date.now())"></label>
+   ${o.own?'':`<label class="f"><span>Налог</span>
+    <select onchange="ordSet('tax',this.value)">
+     ${Object.keys(TAXES).map(k=>`<option value="${k}" ${o.tax===k?'selected':''}>${esc(TAXES[k].n)}</option>`).join('')}
+    </select></label>`}
+  </div>
+  <label class="ck" style="margin-top:4px"><input type="checkbox" ${o.own?'checked':''}
+    onchange="ordSet('own',this.checked)"><span>не в заказ — для своих целей</span></label>
+  <p class="xs mut" style="margin:6px 0 0">${o.own
+   ? 'Витрина, образцы, подарки, задел впрок. Материалы спишутся так же, но выручки и налога нет — в итог месяца этот заказ не попадёт.'
+   : 'Налог считается от итоговой стоимости заказа: '+fmt(s,2)+' ₽ × '+taxPct(o.tax)+' % = '+fmt(налог,2)+' ₽.'}</p>
+ </div>
+ <div class="kpi" style="margin-bottom:12px">
+  ${o.own?`
+  <div><div class="l">Себестоимость</div><div class="v num">${fmt(себест,0)} ₽</div>
+   <div class="xs mut">во что обошлось</div></div>
+  <div><div class="l">Позиций</div><div class="v num">${(o.items||[]).length+(o.pack||[]).length}</div></div>
+  `:`
+  <div><div class="l">Стоимость заказа</div><div class="v num">${fmt(s,0)} ₽</div>
+   <div class="xs mut">изделия</div></div>
+  <div><div class="l">Налог</div><div class="v num" style="color:var(--warn)">${fmt(налог,0)} ₽</div>
+   <div class="xs mut">${taxPct(o.tax)?taxPct(o.tax)+' %':'не начисляется'}</div></div>
+  <div><div class="l">К получению</div><div class="v num" style="color:var(--ok)">${fmt(нетто,0)} ₽</div></div>
+  <div><div class="l">Себестоимость</div><div class="v num">${fmt(себест,0)} ₽</div></div>
+  <div><div class="l">Прибыль после налога</div><div class="v num" style="color:var(--${нетто>=себест?'ok':'bad'})">${fmt(rnd(нетто-себест,2),2)} ₽</div></div>
+  `}
+ </div>
+ ${makerWarning(o)?'<div class="card tight sm warnbox">'+esc(makerWarning(o))+'</div>':''}
+ ${(() => {const c=shipCheck(orderLines(o));
+  return orderShipped(o)
+  ? `<div class="card tight sm" style="background:var(--soft);margin-bottom:12px">
+     <div class="row"><span class="tag ok">материалы списаны</span><span class="sp"></span>
+      <span class="xs mut">${esc(new Date(o.ship.d).toLocaleString('ru-RU'))}</span></div>
+     <div class="row" style="margin-top:8px"><span class="sp"></span>
+      <a class="xs" style="color:var(--bad)" onclick="ordUnship()">отменить списание</a></div></div>`
+  : `<div class="card" style="margin-bottom:12px">
+     ${!c.ok&&c.мало.length?`<div class="card tight sm warnbox" style="margin-bottom:10px">Не хватает: ${
+       c.мало.slice(0,4).map(x=>esc(x.m.n)+' — надо '+qfmt(x.надо)+' '+esc(baseOf(x.m))+', есть '+qfmt(x.есть)).join('; ')
+       }${c.мало.length>4?' и ещё '+(c.мало.length-4):''}. Списать всё равно можно, но остаток уйдёт в минус.</div>`:''}
+     ${(()=>{const d=packDouble(o);return d.length?`<div class="card tight sm warnbox" style="margin-bottom:10px">Спишется дважды: ${esc(d.slice(0,3).join('; '))}${d.length>3?' и ещё '+(d.length-3):''}. Уберите лишнее в изделии или в упаковке заказа.</div>`:''})()}
+     <button class="btn full" ${c.позиций?'':'disabled'} onclick="ordShip()">Списать материалы со склада${c.позиций?' — позиций: '+c.позиций:''}</button>
+     <p class="xs mut" style="margin:10px 0 0">Спишется всё, что нужно на изделия заказа по их составу, и упаковка. Пока не нажали — склад не тронут.</p></div>`})()}
  <div class="card"><button class="btn d full" onclick="ordDel()">Удалить заказ</button></div>
  <div style="height:8px"></div></div>`}
 
