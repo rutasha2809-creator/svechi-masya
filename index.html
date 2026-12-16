@@ -2373,10 +2373,57 @@ function taxMonthHtml(ym){
 }
 
 /* ---- экран «Заказы» ---- */
+let phiInbox=[], phiRequest=0;
+function phiDetails(p){
+ return '<div class="card sm"><b>'+esc(p.number)+' · '+esc(p.date.split('-').reverse().join('.'))+'</b>'+
+ p.items.map(i=>'<div style="margin-top:8px">'+esc(i.name)+' × '+Number(i.quantity)+
+ '<div class="mut">'+[i.aroma,i.color,i.size].filter(Boolean).map(x=>esc(x)).join(' · ')+'</div></div>').join('')+
+ '<div style="margin-top:8px">Упаковка — '+esc(p.packaging||'обычная или не указана')+'</div></div>';
+}
+function phiOpen(index){
+ const p=phiInbox[index];
+ if(!p||MODE!=='cloud'||AU?.uid!==p.owner||CL.conflict)return toast('Обновите список заказов');
+ const id='phi-'+p.number;
+ let o=ORD(id);
+ if(!o){
+  o={id,n:'PHICANDLES · '+p.number,d:Date.parse(p.date+'T12:00:00'),items:[],tax:'none',phi:p};
+  orders().unshift(o);save();
+ }else if(JSON.stringify(o.phi)!==JSON.stringify(p)){
+  o.phi=p;save();
+ }
+ openOrder(id);
+}
+async function phiLoad(){
+ const box=document.getElementById('phi-inbox'), seq=++phiRequest;
+ phiInbox=[];
+ if(!box||MODE!=='cloud'||!AU?.email)return;
+ const email=AU.email.toLowerCase(), active=()=>seq===phiRequest&&MODE==='cloud'&&AU?.email?.toLowerCase()===email&&box.isConnected;
+ try{
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(email));
+  if(!active()||Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')!=='ddd037fc64b35589b94c4d95a0426fc634be66b739503d5aeee535efdae35ec6')return;
+  box.innerHTML='<div class="card sm">PHICANDLES · Проверяем заказы…</div>';
+  if(!await ensureToken()||!active()||!AU.uid)throw Error();
+  const uid=AU.uid;
+  const r=await fetch('https://api.phicandles.ru/prime-orders.php',{method:'POST',redirect:'error',credentials:'omit',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({token:AU.access_token}),signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw Error();
+  const list=await r.json();
+  if(!active()||uid!==AU.uid)return;
+  phiInbox=list.map(p=>({...p,owner:uid}));
+  box.innerHTML='<div class="card"><h3>PHICANDLES · В работе</h3>'+
+   (phiInbox.map((p,i)=>phiDetails(p)+'<button class="btn full" onclick="phiOpen('+i+')">'+(ORD('phi-'+p.number)?'Открыть и обновить пожелания':'Открыть заказ')+'</button>').join('')||'<p class="sm">Нет заказов в работе</p>')+
+   '<button class="btn g" onclick="phiLoad()">Обновить</button></div>';
+ }catch(e){
+  if(active())box.innerHTML='<div class="card sm">PHICANDLES · Не удалось получить заказы. Проверьте подключение.<br>'+
+   (AU.uid?'<details><summary>Настройка подключения</summary><code style="overflow-wrap:anywhere">define(&#39;PRIME_OWNER_ID&#39;, &#39;'+esc(AU.uid)+'&#39;);</code></details>':'')+
+   '<button class="btn g" onclick="phiLoad()">Повторить</button></div>';
+ }
+}
+
 function renderOrders(){
  const L=orders().slice().sort((a,b)=>(b.d||0)-(a.d||0));
  const месяц=curYM(), t=taxMonth(месяц);
- document.getElementById('ord-top').innerHTML=`
+ document.getElementById('ord-top').innerHTML=`<div id="phi-inbox"></div>
   <div class="kpi" style="margin-bottom:12px">
    <div><div class="l">Заказов за ${esc(ymLabel(месяц).toLowerCase())}</div><div class="v num">${t.заказов}</div></div>
    <div><div class="l">Выручка</div><div class="v num" style="color:var(--acc)">${fmt(t.выручка,0)} ₽</div></div>
@@ -2387,7 +2434,7 @@ function renderOrders(){
   ${(()=>{const ns=L.filter(o=>!orderShipped(o)&&orderLines(o).length).length;
    return ns?`<div class="card tight sm warnbox" style="margin-bottom:12px">Без списания материалов: ${ns}. Откройте заказ и нажмите «Списать материалы со склада» — иначе остатки не уменьшатся.</div>`:''})()}
   <button class="btn full" onclick="newOrder()">+ Новый заказ</button>`;
- document.getElementById('list-ord').innerHTML=L.length?L.map(o=>{
+ phiLoad(); document.getElementById('list-ord').innerHTML=L.length?L.map(o=>{
   const s=orderSum(o), n=orderTax(o), поз=(o.items||[]).length+(o.pack||[]).length;
   return `<div class="item" onclick="openOrder(${jq(o.id)})"><div class="row">
    <div style="flex:1;min-width:0">
@@ -2544,7 +2591,7 @@ function orderView(){
  if(!o)return head('Заказ')+'<div class="wrap"><div class="empty">Заказ не найден</div></div>';
  const s=orderSum(o), налог=orderTax(o), нетто=orderNet(o), себест=orderCost(o);
  const дата=new Date(o.d-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
- return head(o.n||'Новый заказ','Заказ')+`<div class="wrap" style="padding-top:12px">
+ return head(o.n||'Новый заказ','Заказ')+`<div class="wrap" style="padding-top:12px">${o.phi&&MODE==='cloud'&&o.phi.owner===AU?.uid?phiDetails(o.phi):''}
  <div class="kpi" style="margin-bottom:12px">
   ${o.own?`
   <div><div class="l">Себестоимость</div><div class="v num">${fmt(себест,0)} ₽</div>
