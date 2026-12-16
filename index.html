@@ -2411,7 +2411,7 @@ async function phiLoad(){
   if(!active()||uid!==AU.uid)return;
   phiInbox=list.map(p=>({...p,owner:uid}));
   box.innerHTML='<div class="card"><h3>PHICANDLES · В работе</h3>'+
-   (phiInbox.map((p,i)=>phiDetails(p)+'<button class="btn full" onclick="phiOpen('+i+')">'+(ORD('phi-'+p.number)?'Открыть и обновить пожелания':'Открыть заказ')+'</button>').join('')||'<p class="sm">Нет заказов в работе</p>')+
+   (phiInbox.map((p,i)=>phiDetails(p)+'<button class="btn full" onclick="phiOpen('+i+')">'+(ORD('phi-'+p.number)&&JSON.stringify(ORD('phi-'+p.number).phi)!==JSON.stringify(p)?'Есть изменения в заказе · Открыть':'Открыть заказ')+'</button>').join('')||'<p class="sm">Нет заказов в работе</p>')+
    '<button class="btn g" onclick="phiLoad()">Обновить</button></div>';
  }catch(e){
   if(active())box.innerHTML='<div class="card sm">PHICANDLES · Не удалось получить заказы. Проверьте подключение.<br>'+
